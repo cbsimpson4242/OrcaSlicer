@@ -66,6 +66,12 @@ public:
     void on_check_ip_address_success(std::function<void()> func);
     void finalize(bool canceled, std::exception_ptr &) override;
     void set_project_name(std::string name);
+    
+    // NEW: Set callback for when job finishes (success or failure)
+    void set_on_finish(std::function<void(bool)> on_finish) { m_on_finish = on_finish; }
+
+private:
+    std::function<void(bool)> m_on_finish;
 };
 
 }}

@@ -23,6 +23,7 @@
 #include <wx/artprov.h>
 #include <wx/wrapsizer.h>
 #include <wx/srchctrl.h>
+#include <wx/checklst.h> // NEW: For multi-printer selection
 
 #include "SelectMachine.hpp"
 #include "GUI_Utils.hpp"
@@ -68,6 +69,7 @@ private:
     bool                                m_tcp_try_connect{true};
     bool                                m_tutk_try_connect{false};
     bool                                m_ftp_try_connect{false};
+    bool                                m_is_queue_running{false}; // NEW: Queue running flag
     std::string                         m_print_error_msg;
     std::string                         m_print_error_extra;
     std::string                         m_print_info;
@@ -81,6 +83,9 @@ private:
     wxStaticBitmap*                     m_staticbitmap{ nullptr };
     ThumbnailPanel*                     m_thumbnailPanel{ nullptr };
     ComboBox*                           m_comboBox_printer{ nullptr };
+    wxCheckListBox*                     m_checklist_printers{ nullptr }; // NEW: Multi-printer selection
+    wxCheckBox*                         m_check_multi_device{ nullptr };  // NEW: Toggle multi-device mode
+    std::queue<std::string>             m_pending_dev_ids;               // NEW: Queue for sequential upload
     ComboBox*                           m_comboBox_bed{ nullptr };
     Button*                             m_rename_button{ nullptr };
     Button*                             m_button_refresh{ nullptr };
@@ -215,6 +220,9 @@ public:
     void on_change_color_mode() { wxGetApp().UpdateDlgDarkUI(this); }
     void update_storage_list(const std::vector<std::string>& storages);
     std::string get_storage_selected();
+
+    void start_next_job();                // NEW: Process next printer in queue
+    void on_job_finished(bool success);   // NEW: Callback for job completion
 
     wxString format_text(wxString& m_msg);
     std::vector<std::string> sort_string(std::vector<std::string> strArray);

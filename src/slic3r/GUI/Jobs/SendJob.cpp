@@ -366,6 +366,14 @@ void SendJob::process(Ctl &ctl)
         wxQueueEvent(m_plater, evt);
         m_job_finished = true;
     }
+
+    // NEW: Call the finish callback on main thread
+    if (m_on_finish) {
+        bool success = (result >= 0);
+        ctl.call_on_main_thread([this, success]() {
+            if (m_on_finish) m_on_finish(success);
+        });
+    }
 }
 
 void SendJob::on_success(std::function<void()> success)

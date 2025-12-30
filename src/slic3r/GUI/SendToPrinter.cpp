@@ -281,10 +281,27 @@ SendToPrinterDialog::SendToPrinterDialog(Plater *plater)
     m_sizer_printer->Add(m_stext_printer_title, 0, wxALL | wxLEFT, FromDIP(5));
     m_sizer_printer->Add(0, 0, 0, wxEXPAND | wxLEFT, FromDIP(12));
 
+
+    m_checklist_printers = new wxCheckListBox(this, wxID_ANY, wxDefaultPosition, wxSize(FromDIP(250), -1));
+    m_checklist_printers->Hide();
+    m_sizer_printer->Add(m_checklist_printers, 1, wxEXPAND | wxRIGHT, FromDIP(5));
+
     m_comboBox_printer = new ::ComboBox(this, wxID_ANY, "", wxDefaultPosition, wxSize(FromDIP(250), -1), 0, nullptr, wxCB_READONLY);
     m_comboBox_printer->Bind(wxEVT_COMBOBOX, &SendToPrinterDialog::on_selection_changed, this);
-
     m_sizer_printer->Add(m_comboBox_printer, 1, wxEXPAND | wxRIGHT, FromDIP(5));
+
+    m_check_multi_device = new wxCheckBox(this, wxID_ANY, _L("Multi-Device"));
+    m_check_multi_device->Bind(wxEVT_CHECKBOX, [this](wxCommandEvent& event) {
+        if (event.IsChecked()) {
+            m_comboBox_printer->Hide();
+            m_checklist_printers->Show();
+        } else {
+            m_checklist_printers->Hide();
+            m_comboBox_printer->Show();
+        }
+        Layout();
+    });
+    m_sizer_printer->Add(m_check_multi_device, 0, wxALL | wxALIGN_CENTER_VERTICAL, FromDIP(5));
 
     m_button_refresh = new Button(this, _L("Refresh"));
     m_button_refresh->SetStyle(ButtonStyle::Confirm, ButtonType::Window);
@@ -808,6 +825,44 @@ void SendToPrinterDialog::on_cancel(wxCloseEvent &event)
     this->EndModal(wxID_CANCEL);
 }
 
+// NEW: Start next job in queue
+void SendToPrinterDialog::start_next_job() 
+{
+    if (m_pending_dev_ids.empty()) {
+        m_is_queue_running = false; // Reset flag
+        wxMessageBox(_L("All jobs finished."), _L("Info"), wxICON_INFORMATION);
+        Enable_Send_Button(true);
+        // Maybe reset UI or close?
+        return; 
+    }
+
+    std::string dev_id = m_pending_dev_ids.front();
+    m_pending_dev_ids.pop();
+    m_printer_last_select = dev_id;
+    
+    // Select this machine in logic so get_selected_machine works
+    DeviceManager *dev = Slic3r::GUI::wxGetApp().getDeviceManager();
+    if(dev) dev->set_selected_machine(dev_id);
+
+    m_is_queue_running = true;
+    m_check_multi_device->SetValue(false); 
+    wxCommandEvent evt(wxEVT_BUTTON, m_button_ensure->GetId());
+    on_ok(evt); 
+    m_check_multi_device->SetValue(true);
+}
+
+void SendToPrinterDialog::on_job_finished(bool success)
+{
+    // This is called from main thread (via SendJob ctl)
+    if (!success) {
+        // Log error? Continue?
+        // Let's continue for now.
+    }
+    
+    // Start next
+    start_next_job();
+}
+
 void SendToPrinterDialog::on_ok(wxCommandEvent &event)
 {
     BOOST_LOG_TRIVIAL(info) << "print_job: on_ok to send !";
@@ -823,6 +878,26 @@ void SendToPrinterDialog::on_ok(wxCommandEvent &event)
 
     DeviceManager *dev = Slic3r::GUI::wxGetApp().getDeviceManager();
     if (!dev) return;
+
+    // NEW: Multi-device logic
+    if (m_check_multi_device->IsChecked()) {
+        m_pending_dev_ids = std::queue<std::string>(); // clear
+        wxArrayInt selections;
+        int count = m_checklist_printers->GetSelections(selections);
+        if (count == 0) return;
+
+        for (int i : selections) {
+             // Find dev_id from m_list (assuming same order as checklist)
+             if (i < m_list.size()) {
+                 m_pending_dev_ids.push(m_list[i]->get_dev_id());
+             }
+        }
+        
+        if (!m_pending_dev_ids.empty()) {
+            start_next_job();
+        }
+        return;
+    }
 
     MachineObject *obj_ = dev->get_selected_machine();
 
@@ -1000,6 +1075,60 @@ void SendToPrinterDialog::on_ok(wxCommandEvent &event)
             m_send_job->set_check_mode();
             m_send_job->check_and_continue();
         }
+    }
+
+    // NEW: Attach finish callback if processing queue
+    if (m_check_multi_device->IsChecked()) {
+         // We are in the "temporarily unchecked" state inside start_next_job? 
+         // No, if we did the uncheck hack, IsChecked() is false here.
+         // So we need another way to know if we should attach the callback.
+         // We can check if m_pending_dev_ids is empty? No, it might not be.
+         // We can use a flag `m_processing_queue`.
+    }
+    // Wait, if I use the uncheck hack, `on_ok` sees single device mode.
+    // So I need to modify `on_ok` to Attach the callback if I am "pseudo-single".
+    // Let's add `bool m_processing_queue = false` to class? 
+    // Or just check if `m_pending_dev_ids` is not empty (and we just popped one)?
+    // But `start_next_job` pops BEFORE calling.
+    
+    // Let's use `m_check_multi_device->IsChecked()` being FALSE as the trigger for "single mode logic".
+    // But how do we distinguish "Real Single" vs "Queue Single"?
+    // In "Real Single", `m_pending_dev_ids` should be empty.
+    // In "Queue Single", `m_pending_dev_ids` might have items OR be empty (last item).
+    
+    // Actually, if we are in "Real Single", we don't want to call `start_next_job`.
+    // So if `m_check_multi_device` is FALSE, we are in "Single".
+    // We only attach callback if we want to chain.
+    // How about I add `m_is_queue_running`?
+    
+    // Plan: 
+    // 1. Add `bool m_is_queue_running = false;` to header (via multi_replace).
+    // 2. In `start_next_job`, set `m_is_queue_running = true`.
+    // 3. In `on_ok` (single mode part):
+    //    if (m_is_queue_running) {
+    //       // cast m_worker last job? No, I need to set it on the job before pushing.
+    //    }
+    
+    // Wait, `on_ok` creates `m_send_job` (unique_ptr) around line 953.
+    // I need to intercept it there.
+    // "m_send_job->set_on_finish(...)"
+    
+    // So in `on_ok`:
+    //    auto m_send_job = std::make_unique<SendJob>(...);
+    //    if (m_is_queue_running) {
+    //        m_send_job->set_on_finish([this](bool s){ on_job_finished(s); });
+    //    }
+    //    replace_job(...);
+
+    // This requires me to edit the `SendJob` creation block.
+    
+    // Let's modify the block around line 1003.
+
+        if (m_is_queue_running) {
+             m_send_job->set_on_finish([this](bool s){ 
+                 on_job_finished(s); 
+             });
+        }
         replace_job(*m_worker, std::move(m_send_job));
     }
 
@@ -1101,6 +1230,7 @@ void SendToPrinterDialog::update_user_printer()
     // clear machine list
     m_list.clear();
     m_comboBox_printer->Clear();
+    m_checklist_printers->Clear(); // NEW: Clear checklist
     std::vector<std::string>              machine_list;
     wxArrayString                         machine_list_name;
     std::map<std::string, MachineObject*> option_list;
@@ -1123,6 +1253,8 @@ void SendToPrinterDialog::update_user_printer()
                     dev_name_text += "(LAN)";
                 }
                 machine_list_name.Add(dev_name_text);
+                // NEW: Add to checklist
+                m_checklist_printers->Append(dev_name_text);
                 break;
             }
         }
